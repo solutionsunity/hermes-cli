@@ -10,7 +10,9 @@ name: Release
 # Every hour it looks for a Hermes release not yet built here, and publishes
 # it once every target passes. A failed build opens one issue for its tag;
 # the hourly run leaves that tag alone while the issue is open, and a manual
-# run retries it.
+# run retries it. A cancelled build (most often no hosted runner of its kind
+# was free) opens its own issue, which holds nothing: the next scheduled run
+# retries the tag. The release closes either.
 
 on:
   workflow_dispatch:
@@ -261,30 +263,43 @@ jobs:
             --notes "Community build of Hermes Agent [$TAG](https://github.com/NousResearch/hermes-agent/releases/tag/$TAG), made from Hermes' own payload build and narrowed to its CLI: \`hermes acp\` and the TUI, for the ACP registry. Solutions Unity maintains it until Nous Research publishes binaries of its own." \
             ./*.tar.gz ./*.zip ./*.sha256 binary.json
 
-      - name: Close the issue of an earlier failed build
+      - name: Close the issues of earlier failed or cancelled builds
         run: |
-          for n in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"Build failed: Hermes $TAG\" in:title" --json number --jq '.[].number'); do
-            gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "Released: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+          for title in "Build failed: Hermes $TAG" "Build cancelled: Hermes $TAG"; do
+            for n in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[].number'); do
+              gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "Released: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+            done
           done
 
+  # failure() is false when a job was cancelled rather than failed, so the
+  # condition reads the jobs' results instead; a failure outranks a cancel.
   report:
     needs: [resolve, build, release]
-    if: failure() && needs.resolve.outputs.tag != '' && (github.event_name == 'schedule' || inputs.publish)
+    if: >-
+      always() && needs.resolve.outputs.tag != ''
+      && (github.event_name == 'schedule' || inputs.publish)
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     permissions:
       issues: write
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
+      FAILED: ${{ contains(needs.*.result, 'failure') }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Open an issue for the failed build
+      - name: Open an issue for the failed or cancelled build
         run: |
-          title="Build failed: Hermes $TAG"
-          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[].number')
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          if [ -n "$open" ]; then
-            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "Failed again: $run"
+          if [ "$FAILED" = true ]; then
+            title="Build failed: Hermes $TAG" again="Failed again: $run"
+            body="The release build of Hermes $TAG failed: $run. The hourly run leaves $TAG alone while this issue is open; a manual run of Release retries it."
           else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
-              --body "The release build of Hermes $TAG failed: $run. The hourly run leaves $TAG alone while this issue is open; a manual run of Release retries it."
+            title="Build cancelled: Hermes $TAG" again="Cancelled again: $run"
+            body="The release build of Hermes $TAG was cancelled before it finished, most often because no hosted runner of its kind was free: $run. This issue holds nothing: the next scheduled run retries $TAG, and its release closes this issue."
+          fi
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$again"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
           fi
