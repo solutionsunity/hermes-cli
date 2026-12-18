@@ -10,9 +10,8 @@ name: Release
 # Every hour it looks for a Hermes release not yet built here, and publishes
 # it once every target passes. A failed build opens one issue for its tag;
 # the hourly run leaves that tag alone while the issue is open, and a manual
-# run retries it. A cancelled build (most often no hosted runner of its kind
-# was free) opens its own issue, which holds nothing: the next scheduled run
-# retries the tag. The release closes either.
+# run retries it. A cancelled build is Retry's (retry.yml). The release
+# closes the issues of either.
 
 on:
   workflow_dispatch:
@@ -271,32 +270,27 @@ jobs:
             done
           done
 
-  # failure() is false when a job was cancelled rather than failed, so the
-  # condition reads the jobs' results instead; a failure outranks a cancel.
+  # A cancelled build is not reported here: a job no runner picked up ends
+  # the run without running this job, so Retry (retry.yml) reads the jobs'
+  # conclusions after the run instead.
   report:
     needs: [resolve, build, release]
     if: >-
       always() && needs.resolve.outputs.tag != ''
       && (github.event_name == 'schedule' || inputs.publish)
-      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+      && contains(needs.*.result, 'failure')
     runs-on: ubuntu-24.04
     permissions:
       issues: write
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
-      FAILED: ${{ contains(needs.*.result, 'failure') }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Open an issue for the failed or cancelled build
+      - name: Open an issue for the failed build
         run: |
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          if [ "$FAILED" = true ]; then
-            title="Build failed: Hermes $TAG" again="Failed again: $run"
-            body="The release build of Hermes $TAG failed: $run. The hourly run leaves $TAG alone while this issue is open; a manual run of Release retries it."
-          else
-            title="Build cancelled: Hermes $TAG" again="Cancelled again: $run"
-            body="The release build of Hermes $TAG was cancelled before it finished, most often because no hosted runner of its kind was free: $run. This issue holds nothing: the next scheduled run retries $TAG, and its release closes this issue."
-          fi
+          title="Build failed: Hermes $TAG" again="Failed again: $run"
+          body="The release build of Hermes $TAG failed: $run. The hourly run leaves $TAG alone while this issue is open; a manual run of Release retries it."
           open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[].number')
           if [ -n "$open" ]; then
             gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$again"
