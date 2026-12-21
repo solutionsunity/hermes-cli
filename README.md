@@ -37,8 +37,8 @@ Three steps are ours:
   method, and `session/new` to open a session once a model is chosen (no key is set, nothing reaches a provider).
 
 Every hour, the Release workflow looks for a Hermes release not yet built here and publishes it once every
-target passes. A failed build opens one issue for its tag, and the hourly run leaves that tag alone while the
-issue is open. Actions › Release › Run workflow builds a tag by hand (its latest release when empty), and
+target passes. A scheduled build that fails or is cancelled is retried once; a failure that survives the
+retry opens one issue for its tag, and the hourly run leaves that tag alone while the issue is open. Actions › Release › Run workflow builds a tag by hand (its latest release when empty), and
 publishes it when asked.
 
 ## License

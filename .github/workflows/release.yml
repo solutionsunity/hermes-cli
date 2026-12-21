@@ -8,10 +8,11 @@ name: Release
 # boots it relocated. profile/acp.py narrows what it stages.
 #
 # Every hour it looks for a Hermes release not yet built here, and publishes
-# it once every target passes. A failed build opens one issue for its tag;
-# the hourly run leaves that tag alone while the issue is open, and a manual
-# run retries it. A cancelled build is Retry's (retry.yml). The release
-# closes the issues of either.
+# it once every target passes. A scheduled run that fails or is cancelled is
+# rerun once by Retry (retry.yml). A failure that survives the rerun, or a
+# failed manual run that publishes, opens one issue for its tag; the hourly
+# run leaves that tag alone while the issue is open, and a manual run
+# retries it. The release closes the issues of either.
 
 on:
   workflow_dispatch:
@@ -270,15 +271,17 @@ jobs:
             done
           done
 
-  # A cancelled build is not reported here: a job no runner picked up ends
-  # the run without running this job, so Retry (retry.yml) reads the jobs'
-  # conclusions after the run instead.
+  # A scheduled run's first attempt is not reported here: Retry reruns it
+  # once, and only a failure on the rerun holds the tag. A cancelled build
+  # is never reported here: a job no runner picked up ends the run without
+  # running this job, so Retry reads the jobs' conclusions after the run.
   report:
     needs: [resolve, build, release]
     if: >-
       always() && needs.resolve.outputs.tag != ''
       && (github.event_name == 'schedule' || inputs.publish)
       && contains(needs.*.result, 'failure')
+      && (github.event_name != 'schedule' || github.run_attempt > 1)
     runs-on: ubuntu-24.04
     permissions:
       issues: write

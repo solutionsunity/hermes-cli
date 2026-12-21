@@ -1,16 +1,19 @@
 name: Retry
 
-# A scheduled Release run whose build was cancelled before it finished (most
-# often no hosted runner of its kind was free) is retried once, in the same
-# run: its cancelled jobs run again, the targets already built are kept, and
-# the release follows. If the retry is cancelled too, an issue opens that
-# holds nothing: the next scheduled run retries the tag, and its release
-# closes the issue.
+# A scheduled Release run that failed or was cancelled before it finished is
+# rerun once, in the same run: its failed and cancelled jobs run again, the
+# targets already built are kept, and the release follows. Most such runs
+# are the hosted runners' own trouble: no runner of a kind was free, or a
+# runner lost the network mid-checkout.
+#
+# What the rerun leaves is reported on the rerun: a failure by Release's own
+# report, which holds the tag until someone looks; a cancel here, by an
+# issue that holds nothing, since the next scheduled run retries the tag.
+# The release closes either.
 #
 # This lives outside Release because a run cannot rerun itself, and a job no
 # runner picked up ends the run without running the jobs that would report
-# it. A failed build is Release's own: it holds the tag until someone looks.
-# A manual run is left to whoever started it.
+# it. A manual run is left to whoever started it.
 
 on:
   workflow_run:
@@ -36,24 +39,24 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN: ${{ github.event.workflow_run.id }}
     steps:
-      - name: Read the run's builds
+      - name: Read the run's jobs
         id: run
         run: |
-          builds=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/1/jobs" --paginate \
-            --jq '.jobs[] | select(.name | startswith("build ")) | .conclusion')
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/1/jobs" --paginate \
+            --jq '.jobs[] | select(.name != "report") | .conclusion')
           resolve=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs" --paginate --jq '.jobs[] | select(.name == "resolve") | .id')
           tag=$(gh run view "$RUN" --job "$resolve" --log | grep -oE 'Hermes v[0-9]+\.[0-9]+\.[0-9]+: ' | head -1 | cut -d' ' -f2 | tr -d :)
-          retry=false
-          if grep -qx failure <<<"$builds"; then why="a build failed: Release reports it"
-          elif ! grep -qx cancelled <<<"$builds"; then why="no build was cancelled"
-          else retry=true why="a build was cancelled"
+          retry=false why="no job failed or was cancelled"
+          if [ -z "$tag" ]; then why="no tag resolved"
+          elif grep -qxE 'failure|cancelled' <<<"$jobs"; then retry=true why="a job failed or was cancelled"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "retry=$retry" >> "$GITHUB_OUTPUT"
           echo "Hermes $tag, run $RUN: $why" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The cancelled job had already waited for a runner; give the queue time.
-      - name: Retry the cancelled builds once
+      # A cancelled job had already waited for a runner, and a lost network
+      # needs time to come back; give either time before the one rerun.
+      - name: Rerun the failed and cancelled jobs once
         id: rerun
         if: steps.run.outputs.retry == 'true'
         run: |
@@ -72,16 +75,16 @@ jobs:
             --jq '.jobs[] | select(.name | startswith("build ")) | .conclusion')
           if grep -qx cancelled <<<"$builds"; then again=true; else again=false; fi
           echo "again=$again" >> "$GITHUB_OUTPUT"
-          echo "Retry: $(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .conclusion)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Rerun: $(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .conclusion)" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Open an issue for the build cancelled twice
+      - name: Open an issue for a build cancelled on the rerun
         if: steps.rerun.outputs.again == 'true'
         env:
           TAG: ${{ steps.run.outputs.tag }}
         run: |
           run="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$RUN"
           title="Build cancelled: Hermes $TAG"
-          body="The release build of Hermes $TAG was cancelled before it finished, and again when retried, most often because no hosted runner of its kind was free: $run. This issue holds nothing: the next scheduled run retries $TAG, and its release closes this issue."
+          body="The release build of Hermes $TAG was cancelled before it finished on its rerun, most often because no hosted runner of its kind was free: $run. This issue holds nothing: the next scheduled run retries $TAG, and its release closes this issue."
           open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[].number')
           if [ -n "$open" ]; then
             gh issue comment "$open" --body "Cancelled again: $run"
